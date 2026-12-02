@@ -23,24 +23,39 @@ if (!$solicitud) {
     exit;
 }
 
+// Verificar si ya existe un préstamo asociado a esta solicitud
+$stmtPrest = $db->prepare("SELECT id_prestamo, estado FROM prestamo WHERE id_pedido = :id ORDER BY id_prestamo DESC LIMIT 1");
+$stmtPrest->execute([':id' => $id]);
+$prestamoExistente = $stmtPrest->fetch(PDO::FETCH_ASSOC);
+$yaTienePrestamo = (bool) $prestamoExistente;
+
+$error = '';
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $nuevoEstado = in_array($_POST['estado'] ?? '', ['APROBADA', 'RECHAZADA', 'PENDIENTE'], true) ? $_POST['estado'] : 'PENDIENTE';
     $observacion = trim($_POST['observacion'] ?? '');
+    $quiereIrPrestamo = isset($_POST['ir_prestamo']);
 
-    $upd = $db->prepare("UPDATE pedido SET estado = :estado, observacion = :obs WHERE id_pedido = :id");
-    $upd->execute([
-        ':estado' => $nuevoEstado,
-        ':obs'    => $observacion !== '' ? $observacion : null,
-        ':id'     => $id
-    ]);
+    if ($quiereIrPrestamo && $yaTienePrestamo) {
+        $error = 'Esta solicitud ya tiene un préstamo registrado (#' . (int)$prestamoExistente['id_prestamo'] . '). No se puede registrar otro préstamo duplicado.';
+    } else {
+        $estadoFinal = $quiereIrPrestamo ? 'APROBADA' : $nuevoEstado;
 
-    if ($nuevoEstado === 'APROBADA' && isset($_POST['ir_prestamo'])) {
-        header("Location: ../prestamos/registrar.php?id_pedido={$id}&id_libro={$solicitud['id_libro']}");
+        $upd = $db->prepare("UPDATE pedido SET estado = :estado, observacion = :obs WHERE id_pedido = :id");
+        $upd->execute([
+            ':estado' => $estadoFinal,
+            ':obs'    => $observacion !== '' ? $observacion : null,
+            ':id'     => $id
+        ]);
+
+        if ($quiereIrPrestamo) {
+            header("Location: ../prestamos/registrar.php?id_pedido={$id}&id_libro={$solicitud['id_libro']}");
+            exit;
+        }
+
+        header('Location: index.php?msg=gestionada');
         exit;
     }
-
-    header('Location: index.php?msg=gestionada');
-    exit;
 }
 
 iniciarLayoutModulo('Gestionar Solicitud', 'solicitudes');
@@ -56,21 +71,36 @@ iniciarLayoutModulo('Gestionar Solicitud', 'solicitudes');
     </a>
 </div>
 
+<?php if ($error !== ''): ?>
+    <div class="alert alert-warning border-0 shadow-sm" style="max-width: 720px;">
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
+    </div>
+<?php endif; ?>
+
+<?php if ($yaTienePrestamo): ?>
+    <div class="alert alert-info border-0 shadow-sm" style="max-width: 720px;">
+        <i class="bi bi-info-circle-fill me-1"></i>
+        Esta solicitud ya cuenta con el préstamo <strong>#<?= (int)$prestamoExistente['id_prestamo'] ?></strong>
+        (Estado: <strong><?= htmlspecialchars($prestamoExistente['estado'], ENT_QUOTES, 'UTF-8') ?></strong>).
+    </div>
+<?php endif; ?>
+
 <div class="bt-card" style="max-width: 720px;">
     <div class="row g-3 mb-4 p-3 rounded-3" style="background:#f8fafc;border:1px solid #e6edf5;">
         <div class="col-md-6">
             <small class="text-muted d-block">Estudiante</small>
-            <strong><?= htmlspecialchars($solicitud['apellidos'] . ', ' . $solicitud['nombres']) ?></strong>
-            <span class="text-muted small">(<?= htmlspecialchars($solicitud['codigo_estudiante']) ?>)</span>
+            <strong><?= htmlspecialchars($solicitud['apellidos'] . ', ' . $solicitud['nombres'], ENT_QUOTES, 'UTF-8') ?></strong>
+            <span class="text-muted small">(<?= htmlspecialchars($solicitud['codigo_estudiante'], ENT_QUOTES, 'UTF-8') ?>)</span>
         </div>
         <div class="col-md-6">
             <small class="text-muted d-block">Libro solicitado</small>
-            <strong><?= htmlspecialchars($solicitud['titulo']) ?></strong>
-            <span class="text-muted small">(<?= htmlspecialchars($solicitud['codigo_libro']) ?>)</span>
+            <strong><?= htmlspecialchars($solicitud['titulo'], ENT_QUOTES, 'UTF-8') ?></strong>
+            <span class="text-muted small">(<?= htmlspecialchars($solicitud['codigo_libro'], ENT_QUOTES, 'UTF-8') ?>)</span>
         </div>
         <div class="col-12">
             <small class="text-muted d-block">Fecha de solicitud</small>
-            <span><?= htmlspecialchars($solicitud['fecha_solicitud']) ?></span>
+            <span><?= htmlspecialchars($solicitud['fecha_solicitud'], ENT_QUOTES, 'UTF-8') ?></span>
         </div>
     </div>
 
@@ -86,16 +116,18 @@ iniciarLayoutModulo('Gestionar Solicitud', 'solicitudes');
 
         <div class="mb-4">
             <label class="form-label fw-semibold">Observación</label>
-            <textarea name="observacion" class="form-control" rows="2"><?= htmlspecialchars($solicitud['observacion'] ?? '') ?></textarea>
+            <textarea name="observacion" class="form-control" rows="2"><?= htmlspecialchars($solicitud['observacion'] ?? '', ENT_QUOTES, 'UTF-8') ?></textarea>
         </div>
 
         <div class="d-flex flex-wrap gap-2">
             <button type="submit" class="btn btn-primary">
                 <i class="bi bi-check2"></i> Guardar estado
             </button>
-            <button type="submit" name="ir_prestamo" value="1" class="btn btn-success">
-                <i class="bi bi-arrow-left-right"></i> Aprobar y registrar préstamo
-            </button>
+            <?php if (!$yaTienePrestamo): ?>
+                <button type="submit" name="ir_prestamo" value="1" class="btn btn-success">
+                    <i class="bi bi-arrow-left-right"></i> Aprobar y registrar préstamo
+                </button>
+            <?php endif; ?>
         </div>
     </form>
 </div>
