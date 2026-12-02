@@ -4,8 +4,13 @@ require_once '../../config/conexion.php';
 require_once '../../includes/layout_modulos.php';
 
 $db = $conexion ?? ($pdo ?? ($conn ?? null));
-$filtroEstado = $_GET['estado'] ?? '';
+$filtroEstado = trim($_GET['estado'] ?? '');
 $buscar = trim($_GET['buscar'] ?? '');
+
+$estadosValidos = ['PENDIENTE', 'APROBADA', 'RECHAZADA'];
+if ($filtroEstado !== '' && !in_array($filtroEstado, $estadosValidos, true)) {
+    $filtroEstado = '';
+}
 
 $sql = "SELECT p.id_pedido, p.fecha_solicitud, p.estado, p.observacion,
                e.codigo_estudiante, e.nombres, e.apellidos,
@@ -16,14 +21,28 @@ $sql = "SELECT p.id_pedido, p.fecha_solicitud, p.estado, p.observacion,
         WHERE 1=1";
 
 $params = [];
+
 if ($filtroEstado !== '') {
     $sql .= " AND p.estado = :estado";
     $params[':estado'] = $filtroEstado;
 }
+
 if ($buscar !== '') {
-    $sql .= " AND (e.nombres LIKE :q OR e.apellidos LIKE :q OR e.codigo_estudiante LIKE :q OR l.titulo LIKE :q)";
-    $params[':q'] = "%{$buscar}%";
+    $termino = "%{$buscar}%";
+    $sql .= " AND (
+                e.nombres LIKE :q1
+                OR e.apellidos LIKE :q2
+                OR e.codigo_estudiante LIKE :q3
+                OR l.titulo LIKE :q4
+                OR l.codigo_libro LIKE :q5
+              )";
+    $params[':q1'] = $termino;
+    $params[':q2'] = $termino;
+    $params[':q3'] = $termino;
+    $params[':q4'] = $termino;
+    $params[':q5'] = $termino;
 }
+
 $sql .= " ORDER BY p.fecha_solicitud DESC";
 
 $stmt = $db->prepare($sql);
@@ -54,7 +73,13 @@ iniciarLayoutModulo('Gestión de Solicitudes', 'solicitudes');
         <h2 class="bt-card-title">Listado de solicitudes</h2>
         <div class="d-flex flex-wrap gap-2">
             <form method="GET" class="d-flex flex-wrap gap-2">
-                <input type="text" name="buscar" value="<?= htmlspecialchars($buscar) ?>" class="form-control form-control-sm" placeholder="Buscar estudiante o libro..." style="width: 210px;">
+                <input
+                    type="text"
+                    name="buscar"
+                    value="<?= htmlspecialchars($buscar, ENT_QUOTES, 'UTF-8') ?>"
+                    class="form-control form-control-sm"
+                    placeholder="Buscar estudiante o libro..."
+                    style="width: 210px;">
                 <select name="estado" class="form-select form-select-sm" style="width: 155px;" onchange="this.form.submit()">
                     <option value="">Todos los estados</option>
                     <option value="PENDIENTE" <?= $filtroEstado === 'PENDIENTE' ? 'selected' : '' ?>>Pendiente</option>
@@ -107,16 +132,16 @@ iniciarLayoutModulo('Gestión de Solicitudes', 'solicitudes');
                     <tr>
                         <td class="fw-semibold text-muted">#<?= (int)$s['id_pedido'] ?></td>
                         <td>
-                            <div class="fw-semibold"><?= htmlspecialchars($s['apellidos'] . ', ' . $s['nombres']) ?></div>
-                            <small class="text-muted"><?= htmlspecialchars($s['codigo_estudiante']) ?></small>
+                            <div class="fw-semibold"><?= htmlspecialchars($s['apellidos'] . ', ' . $s['nombres'], ENT_QUOTES, 'UTF-8') ?></div>
+                            <small class="text-muted"><?= htmlspecialchars($s['codigo_estudiante'], ENT_QUOTES, 'UTF-8') ?></small>
                         </td>
                         <td>
-                            <div><?= htmlspecialchars($s['titulo']) ?></div>
-                            <small class="text-muted"><?= htmlspecialchars($s['codigo_libro']) ?></small>
+                            <div><?= htmlspecialchars($s['titulo'], ENT_QUOTES, 'UTF-8') ?></div>
+                            <small class="text-muted"><?= htmlspecialchars($s['codigo_libro'], ENT_QUOTES, 'UTF-8') ?></small>
                         </td>
-                        <td><?= htmlspecialchars($s['fecha_solicitud']) ?></td>
-                        <td><span class="badge rounded-pill <?= $badge ?> px-3 py-1"><?= htmlspecialchars($s['estado']) ?></span></td>
-                        <td class="text-muted"><?= htmlspecialchars($s['observacion'] ?? '-') ?></td>
+                        <td><?= htmlspecialchars($s['fecha_solicitud'], ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><span class="badge rounded-pill <?= $badge ?> px-3 py-1"><?= htmlspecialchars($s['estado'], ENT_QUOTES, 'UTF-8') ?></span></td>
+                        <td class="text-muted"><?= htmlspecialchars($s['observacion'] ?? '-', ENT_QUOTES, 'UTF-8') ?></td>
                         <td class="text-end">
                             <a href="gestionar.php?id=<?= (int)$s['id_pedido'] ?>" class="btn btn-outline-primary btn-sm">
                                 <i class="bi bi-sliders"></i> Gestionar
@@ -130,4 +155,4 @@ iniciarLayoutModulo('Gestión de Solicitudes', 'solicitudes');
     </div>
 </div>
 
-<?php cerrarLayoutModulo(); ?>
+<?php cerrarLayoutModulo(); ?>      
