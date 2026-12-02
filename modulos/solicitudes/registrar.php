@@ -43,7 +43,7 @@ iniciarLayoutModulo('Nueva Solicitud', 'solicitudes');
 </div>
 
 <?php if ($mensaje !== ''): ?>
-    <div class="alert alert-danger border-0 shadow-sm"><?= htmlspecialchars($mensaje) ?></div>
+    <div class="alert alert-danger border-0 shadow-sm"><?= htmlspecialchars($mensaje, ENT_QUOTES, 'UTF-8') ?></div>
 <?php endif; ?>
 
 <div class="bt-card" style="max-width: 720px;">
@@ -54,7 +54,7 @@ iniciarLayoutModulo('Nueva Solicitud', 'solicitudes');
                 <option value="">-- Seleccione un estudiante --</option>
                 <?php foreach ($estudiantes as $est): ?>
                     <option value="<?= (int)$est['id_estudiante'] ?>">
-                        <?= ht  mlspecialchars($est['codigo_estudiante'] . ' - ' . $est['apellidos'] . ', ' . $est['nombres']) ?>
+                        <?= htmlspecialchars($est['codigo_estudiante'] . ' - ' . $est['apellidos'] . ', ' . $est['nombres'], ENT_QUOTES, 'UTF-8') ?>
                     </option>
                 <?php endforeach; ?>
             </select>
@@ -66,7 +66,7 @@ iniciarLayoutModulo('Nueva Solicitud', 'solicitudes');
                 <option value="">-- Seleccione un libro --</option>
                 <?php foreach ($libros as $lib): ?>
                     <option value="<?= (int)$lib['id_libro'] ?>">
-                        <?= htmlspecialchars($lib['codigo_libro'] . ' - ' . $lib['titulo']) ?>
+                        <?= htmlspecialchars($lib['codigo_libro'] . ' - ' . $lib['titulo'], ENT_QUOTES, 'UTF-8') ?>
                     </option>
                 <?php endforeach; ?>
             </select>
