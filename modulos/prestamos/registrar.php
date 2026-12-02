@@ -1,128 +1,216 @@
 <?php
-session_start();
-require_once '../../config/conexion.php';
-require_once '../../includes/layout_modulos.php';
 
-$db = $conexion ?? ($pdo ?? ($conn ?? null));
-$id_pedido_pre = (int)($_GET['id_pedido'] ?? 0);
-$id_libro_pre  = (int)($_GET['id_libro'] ?? 0);
+require_once __DIR__ . '/../../config/conexion.php';
+require_once __DIR__ . '/../../includes/funciones.php';
+require_once __DIR__ . '/../../includes/verificar_rol.php';
 
-$sqlEjemplares = "SELECT ej.id_ejemplar, ej.codigo_ejemplar, ej.ubicacion, l.id_libro, l.titulo
-                  FROM ejemplar ej
-                  INNER JOIN libro l ON ej.id_libro = l.id_libro
-                  WHERE ej.estado IN ('DISPONIBLE', 'ACTIVO')";
-if ($id_libro_pre > 0) {
-    $sqlEjemplares .= " AND l.id_libro = :id_libro";
+exigir_rol(['ADMINISTRADOR']);
+
+$idPedidoPre = (int) ($_GET['id_pedido'] ?? 0);
+$idLibroPre  = (int) ($_GET['id_libro'] ?? 0);
+
+// Ejemplares disponibles
+$sqlEjemplares = "
+    SELECT ej.id_ejemplar, ej.codigo_ejemplar, ej.ubicacion, l.id_libro, l.titulo
+    FROM ejemplar ej
+    INNER JOIN libro l ON ej.id_libro = l.id_libro
+    WHERE ej.estado = 'DISPONIBLE'
+";
+$paramsEj = [];
+if ($idLibroPre > 0) {
+    $sqlEjemplares .= " AND l.id_libro = ?";
+    $paramsEj[] = $idLibroPre;
 }
 $sqlEjemplares .= " ORDER BY l.titulo ASC, ej.codigo_ejemplar ASC";
 
-$stmtEj = $db->prepare($sqlEjemplares);
-if ($id_libro_pre > 0) {
-    $stmtEj->execute([':id_libro' => $id_libro_pre]);
-} else {
-    $stmtEj->execute();
-}
-$ejemplares = $stmtEj->fetchAll(PDO::FETCH_ASSOC);
+$stmtEj = $conexion->prepare($sqlEjemplares);
+$stmtEj->execute($paramsEj);
+$ejemplares = $stmtEj->fetchAll();
 
-$error = '';
+// Estudiantes activos
+$estudiantes = $conexion->query("
+    SELECT id_estudiante, codigo_estudiante, apellidos, nombres
+    FROM estudiante
+    WHERE activo = 1
+    ORDER BY apellidos ASC, nombres ASC
+")->fetchAll();
+
+$errores = [];
+$idEjemplarSel    = 0;
+$idEstudianteSel  = 0;
+$fechaPrestamo    = date('Y-m-d');
+$fechaVencimiento = date('Y-m-d', strtotime('+7 days'));
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $id_ejemplar       = (int)($_POST['id_ejemplar'] ?? 0);
-    $id_pedido         = !empty($_POST['id_pedido']) ? (int)$_POST['id_pedido'] : null;
-    $fecha_prestamo    = $_POST['fecha_prestamo'] ?? date('Y-m-d');
-    $fecha_vencimiento = $_POST['fecha_vencimiento'] ?? date('Y-m-d', strtotime('+7 days'));
+    validar_csrf();
 
-    if ($id_ejemplar <= 0) {
-        $error = 'Debes seleccionar un ejemplar disponible.';
-    } elseif ($fecha_vencimiento < $fecha_prestamo) {
-        $error = 'La fecha de vencimiento no puede ser anterior a la fecha de préstamo.';
-    } else {
+    $idEjemplarSel    = (int) ($_POST['id_ejemplar'] ?? 0);
+    $idEstudianteSel  = (int) ($_POST['id_estudiante'] ?? 0);
+    $idPedidoPost     = (int) ($_POST['id_pedido'] ?? 0);
+    $fechaPrestamo    = trim($_POST['fecha_prestamo'] ?? date('Y-m-d'));
+    $fechaVencimiento = trim($_POST['fecha_vencimiento'] ?? date('Y-m-d', strtotime('+7 days')));
+
+    if ($idEjemplarSel <= 0) {
+        $errores[] = 'Debes seleccionar un ejemplar disponible.';
+    }
+
+    if ($idPedidoPost <= 0 && $idEstudianteSel <= 0) {
+        $errores[] = 'Debes seleccionar un estudiante.';
+    }
+
+    if ($fechaPrestamo === '' || $fechaVencimiento === '') {
+        $errores[] = 'Indica la fecha de préstamo y la fecha de vencimiento.';
+    } elseif ($fechaVencimiento < $fechaPrestamo) {
+        $errores[] = 'La fecha de vencimiento no puede ser anterior a la fecha de préstamo.';
+    }
+
+    if (!$errores) {
         try {
-            $db->beginTransaction();
+            $conexion->beginTransaction();
 
-            $ins = $db->prepare("INSERT INTO prestamo
-                (id_pedido, id_ejemplar, fecha_prestamo, fecha_vencimiento, fecha_devolucion, estado, ejemplar_activo)
-                VALUES (:id_pedido, :id_ejemplar, :fecha_prestamo, :fecha_vencimiento, NULL, 'ACTIVO', :id_ejemplar)");
-            $ins->execute([
-                ':id_pedido'         => $id_pedido,
-                ':id_ejemplar'       => $id_ejemplar,
-                ':fecha_prestamo'    => $fecha_prestamo,
-                ':fecha_vencimiento' => $fecha_vencimiento
-            ]);
+            // Verificar y bloquear el ejemplar disponible
+            $stmtCheck = $conexion->prepare(
+                "SELECT id_ejemplar, id_libro
+                 FROM ejemplar
+                 WHERE id_ejemplar = ? AND estado = 'DISPONIBLE'
+                 FOR UPDATE"
+            );
+            $stmtCheck->execute([$idEjemplarSel]);
+            $ejemplarActual = $stmtCheck->fetch();
 
-            $updEj = $db->prepare("UPDATE ejemplar SET estado = 'PRESTADO' WHERE id_ejemplar = :id_ejemplar");
-            $updEj->execute([':id_ejemplar' => $id_ejemplar]);
-
-            if ($id_pedido !== null) {
-                $updPed = $db->prepare("UPDATE pedido SET estado = 'APROBADA' WHERE id_pedido = :id_pedido");
-                $updPed->execute([':id_pedido' => $id_pedido]);
+            if (!$ejemplarActual) {
+                throw new RuntimeException('El ejemplar seleccionado ya no está disponible.');
             }
 
-            $db->commit();
-            header('Location: index.php?msg=registrado');
-            exit;
+            // Obtener o generar un id_pedido válido
+            if ($idPedidoPost > 0) {
+                $idPedidoFinal = $idPedidoPost;
+                $updPed = $conexion->prepare("UPDATE pedido SET estado = 'APROBADA' WHERE id_pedido = ?");
+                $updPed->execute([$idPedidoFinal]);
+            } else {
+                $insPedido = $conexion->prepare(
+                    "INSERT INTO pedido (id_estudiante, id_libro, fecha_solicitud, estado, observacion)
+                     VALUES (?, ?, NOW(), 'APROBADA', 'Registro de préstamo')"
+                );
+                $insPedido->execute([$idEstudianteSel, (int) $ejemplarActual['id_libro']]);
+                $idPedidoFinal = (int) $conexion->lastInsertId();
+            }
+
+            // Registrar préstamo
+            $ins = $conexion->prepare(
+                "INSERT INTO prestamo
+                    (id_pedido, id_ejemplar, fecha_prestamo, fecha_vencimiento, fecha_devolucion, estado)
+                 VALUES (?, ?, ?, ?, NULL, 'ACTIVO')"
+            );
+            $ins->execute([$idPedidoFinal, $idEjemplarSel, $fechaPrestamo, $fechaVencimiento]);
+
+            // Actualizar estado del ejemplar
+            $updEj = $conexion->prepare("UPDATE ejemplar SET estado = 'PRESTADO' WHERE id_ejemplar = ?");
+            $updEj->execute([$idEjemplarSel]);
+
+            $conexion->commit();
+            flash('success', 'Préstamo registrado correctamente.');
+            redireccionar('index.php');
         } catch (Throwable $e) {
-            $db->rollBack();
-            $error = 'Error al registrar el préstamo: ' . $e->getMessage();
+            if ($conexion->inTransaction()) {
+                $conexion->rollBack();
+            }
+            error_log('Error al registrar préstamo: ' . $e->getMessage());
+            $errores[] = $e instanceof RuntimeException
+                ? $e->getMessage()
+                : 'No se pudo registrar el préstamo.';
         }
     }
 }
 
-iniciarLayoutModulo('Registrar Préstamo', 'prestamos');
+$tituloPagina = 'Registrar préstamo';
+
+include __DIR__ . '/../../includes/header.php';
+include __DIR__ . '/../../includes/sidebar.php';
 ?>
 
-<div class="d-flex justify-content-between align-items-center mb-3">
-    <div>
-        <h1 class="bt-page-title">Registrar Préstamo</h1>
-        <p class="bt-page-subtitle mb-0">Asigna un ejemplar físico disponible y define su fecha de entrega.</p>
-    </div>
-    <a href="index.php" class="btn btn-outline-secondary btn-sm">
-        <i class="bi bi-arrow-left"></i> Volver
-    </a>
-</div>
+<main class="main-content">
+    <div class="container-fluid py-4">
 
-<?php if ($error !== ''): ?>
-    <div class="alert alert-danger border-0 shadow-sm"><?= htmlspecialchars($error) ?></div>
-<?php endif; ?>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+            <div>
+                <h2 class="fw-bold mb-1"><i class="bi bi-plus-circle me-2"></i>Registrar préstamo</h2>
+                <p class="text-muted mb-0">Asigna un ejemplar físico disponible y define su fecha de entrega.</p>
+            </div>
+            <a href="index.php" class="btn btn-outline-secondary">
+                <i class="bi bi-arrow-left me-1"></i>Volver
+            </a>
+        </div>
 
-<div class="bt-card" style="max-width: 720px;">
-    <form method="POST">
-        <?php if ($id_pedido_pre > 0): ?>
-            <input type="hidden" name="id_pedido" value="<?= $id_pedido_pre ?>">
-            <div class="alert alert-primary border-0">
-                <i class="bi bi-link-45deg"></i> Préstamo vinculado a la solicitud <strong>#<?= $id_pedido_pre ?></strong>.
+        <?php if ($errores): ?>
+            <div class="alert alert-danger">
+                <ul class="mb-0">
+                    <?php foreach ($errores as $error): ?>
+                        <li><?= limpiar($error) ?></li>
+                    <?php endforeach; ?>
+                </ul>
             </div>
         <?php endif; ?>
 
-        <div class="mb-3">
-            <label class="form-label fw-semibold">Ejemplar disponible</label>
-            <select name="id_ejemplar" class="form-select" required>
-                <option value="">-- Seleccione un ejemplar --</option>
-                <?php foreach ($ejemplares as $ej): ?>
-                    <option value="<?= (int)$ej['id_ejemplar'] ?>">
-                        <?= htmlspecialchars($ej['titulo'] . ' | Cód: ' . $ej['codigo_ejemplar'] . ' (' . ($ej['ubicacion'] ?? 'Sin ubicación') . ')') ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-        </div>
+        <div class="card border-0 shadow-sm" style="max-width: 760px;">
+            <div class="card-body">
+                <form method="POST" action="" data-evitar-doble-envio>
+                    <?= csrf_campo() ?>
 
-        <div class="row">
-            <div class="col-md-6 mb-3">
-                <label class="form-label fw-semibold">Fecha de préstamo</label>
-                <input type="date" name="fecha_prestamo" class="form-control" value="<?= date('Y-m-d') ?>" required>
+                    <?php if ($idPedidoPre > 0): ?>
+                        <input type="hidden" name="id_pedido" value="<?= $idPedidoPre ?>">
+                    <?php endif; ?>
+
+                    <div class="mb-3">
+                        <label for="id_ejemplar" class="form-label">Ejemplar disponible <span class="text-danger">*</span></label>
+                        <select name="id_ejemplar" id="id_ejemplar" class="form-select" required>
+                            <option value="">Selecciona un ejemplar...</option>
+                            <?php foreach ($ejemplares as $ej): ?>
+                                <option value="<?= (int) $ej['id_ejemplar'] ?>"
+                                    <?= $idEjemplarSel === (int) $ej['id_ejemplar'] ? 'selected' : '' ?>>
+                                    <?= limpiar($ej['titulo'] . ' | Cód: ' . $ej['codigo_ejemplar'] . (!empty($ej['ubicacion']) ? ' (' . $ej['ubicacion'] . ')' : '')) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="id_estudiante" class="form-label">Estudiante <span class="text-danger">*</span></label>
+                        <select name="id_estudiante" id="id_estudiante" class="form-select" <?= $idPedidoPre > 0 ? '' : 'required' ?>>
+                            <option value="">-- Seleccione un estudiante --</option>
+                            <?php foreach ($estudiantes as $est): ?>
+                                <option value="<?= (int) $est['id_estudiante'] ?>"
+                                    <?= $idEstudianteSel === (int) $est['id_estudiante'] ? 'selected' : '' ?>>
+                                    <?= limpiar($est['codigo_estudiante'] . ' - ' . $est['apellidos'] . ', ' . $est['nombres']) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="fecha_prestamo" class="form-label">Fecha de préstamo <span class="text-danger">*</span></label>
+                            <input type="date" name="fecha_prestamo" id="fecha_prestamo" class="form-control"
+                                value="<?= limpiar($fechaPrestamo) ?>" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="fecha_vencimiento" class="form-label">Fecha de vencimiento <span class="text-danger">*</span></label>
+                            <input type="date" name="fecha_vencimiento" id="fecha_vencimiento" class="form-control"
+                                value="<?= limpiar($fechaVencimiento) ?>" required>
+                        </div>
+                    </div>
+
+                    <div class="d-flex gap-2 mt-4">
+                        <button type="submit" class="btn btn-primary">
+                            <i class="bi bi-check-circle me-2"></i>Registrar préstamo
+                        </button>
+                        <a href="index.php" class="btn btn-light border">Cancelar</a>
+                    </div>
+                </form>
             </div>
-            <div class="col-md-6 mb-4">
-                <label class="form-label fw-semibold">Fecha de vencimiento</label>
-                <input type="date" name="fecha_vencimiento" class="form-control" value="<?= date('Y-m-d', strtotime('+7 days')) ?>" required>
-            </div>
         </div>
 
-        <div class="d-flex gap-2">
-            <button type="submit" class="btn btn-primary">
-                <i class="bi bi-check2-circle"></i> Registrar préstamo
-            </button>
-            <a href="index.php" class="btn btn-light border">Cancelar</a>
-        </div>
-    </form>
-</div>
+    </div>
+</main>
 
-<?php cerrarLayoutModulo(); ?>
+<?php include __DIR__ . '/../../includes/footer.php'; ?>
